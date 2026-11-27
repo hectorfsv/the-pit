@@ -408,6 +408,8 @@ function check({ cook: c0, reading, history, live, now, alerts }) {
 
   // 2. Old data is no data. A session that opened itself closes on its own: off 30 minutes, or an hour with no word.
   const stale = mins(reading.at, now) > RULES.staleMinutes;
+  // Back on since the last look saw it off: its first reports are its own startup, not his hand (step 4 and 5 below).
+  const backOn = !!cook.offSince && !!reading.power;
   cook.offSince = reading.power ? null : cook.offSince || now;
   if (cook.auto && (cook.offSince ? mins(cook.offSince, now) >= RULES.closeOffMinutes : mins(reading.at, now) >= RULES.closeGoneMinutes)) {
     cook.status = 'done'; cook.endedAt = now;
@@ -424,8 +426,12 @@ function check({ cook: c0, reading, history, live, now, alerts }) {
   episode(ctx, 'offline', stale, `The smoker is offline: last heard at ${clock(reading.at)}. Nothing changes until it's back.`, 'The smoker is back online.');
   if (stale) return finish();
 
-  // 3. Off means hands off.
-  episode(ctx, 'off', !reading.power, cook.auto ? `The smoker is off. This session closes after ${RULES.closeOffMinutes} minutes off.` : 'The smoker is off. End the cook?', 'The smoker is on again.', cook.auto ? {} : { ask: ['End the cook', 'Keep it open'] });
+  // 3. Off means hands off. Turned off (his hand, the page, the cloud) it reads setpoint 0: 18 of 18 offs, 10-28 to
+  // 11-26. A restart of its own comes back off with a setpoint still on it (225): 10-31 1:50 AM and 11-26 3:03 PM, the
+  // only two, the second after 17 s of silence. So he hears which one it was.
+  const restarted = !reading.power && reading.set > 0;
+  const offSaid = restarted ? 'The smoker restarted itself and came back off.' : 'The smoker is off.';
+  episode(ctx, 'off', !reading.power, cook.auto ? `${offSaid} This session closes after ${RULES.closeOffMinutes} minutes off.` : `${offSaid} End the cook?`, 'The smoker is on again.', cook.auto ? {} : { ask: ['End the cook', 'Keep it open'] });
   if (!reading.power) return finish();
 
   const all = ctx.all = (history || []).concat([reading]);
@@ -433,7 +439,9 @@ function check({ cook: c0, reading, history, live, now, alerts }) {
   for (const role of Object.keys(cook.probes || {})) cook.glitches[role] = ctx.temps[role] == null ? (cook.glitches[role] || 0) + 1 : 0;
 
   // 4. Our last order: did the smoker take it? One resend, then he hears about it and the plan goes on.
-  if (cook.pending) {
+  // Not on the first look after it comes back on: waking from a restart it says 700 for one report, then its own
+  // setpoint (11-26 3:04:48 PM: 700, 165 seven seconds later). The next look judges the setpoint (4 and 5).
+  if (cook.pending && !backOn) {
     const p = cook.pending;
     if (reading.set === p.set) { setLast(cook, p.set, now); cook.pending = null; note(out, 'order', `The smoker took ${p.set}°F.`); }
     else if (mins(p.at, now) >= 1.5) {
@@ -446,7 +454,7 @@ function check({ cook: c0, reading, history, live, now, alerts }) {
   }
 
   // 5. His hand on the dial wins, and the plan goes on: his setpoint stands until the plan's next one.
-  if (!cook.pending && cook.lastSet != null && reading.set !== cook.lastSet) {
+  if (!backOn && !cook.pending && cook.lastSet != null && reading.set !== cook.lastSet) {
     setLast(cook, reading.set, now);
     const planned = planSet(cook), next = nextSet(cook);
     alert(ctx, 'hand', `Pit set to ${reading.set}°F on the smoker or in Masterbuilt's app. The plan goes on with yours${next != null ? `; its next setpoint is ${next}°F` : ''}.`,
