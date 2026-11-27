@@ -10,7 +10,7 @@ const TV = /\bAFT[A-Z0-9]/.test(navigator.userAgent) || /[?&]tv=1\b/.test(locati
 // The stand-by screen: by the rule (the smoker off, no session) when unset; ?standby=1 forces it (a sample, a test), ?standby=0 never.
 const STANDBY = (m => m ? m[1] === '1' : null)(/[?&]standby=([01])\b/.exec(location.search));
 if (TV) document.documentElement.classList.add('tv');
-const APP_VERSION = '202611051715';
+const APP_VERSION = '202611271420';
 const MEAT_COLORS = ['#3987E5', '#D55181', '#9085E9', '#199E70'];   // the six checks pass on the panel
 const PORT_COLOR = { p1: 0, p2: 1, p3: 2, p0: 3 };                    // a colour stays with its port: pulling one out never repaints another
 const colorOf = pid => MEAT_COLORS[pid in PORT_COLOR ? PORT_COLOR[pid] : 3];
@@ -301,11 +301,15 @@ function readingsOf(v) {
   const live = S.cook && S.cook.id === v.cook.id && S.tab === 'now';
   return live ? S.readings : (S.histData[v.cook.id] || {}).readings || (S.cook && S.cook.id === v.cook.id ? S.readings : []);
 }
+// The smoker's first report back on after an off is it waking, not the pit: 11-26 3:04:48 PM (after it restarted itself)
+// said set 700 and pit 133, then 165 and 141 seven seconds later. It draws nothing; and a setpoint shows only while the
+// power is on (off after a restart it still says 225, a target it isn't holding).
+const waking = (rs, i) => i > 0 && rs[i].power && rs[i - 1].power === false;
 function chartDataOf(v) {
   const readings = readingsOf(v);
   const series = [
-    { key: 'pit', label: 'Pit', color: PIT_COLOR, pts: readings.map(r => [r.at, r.pit]) },
-    { key: 'set', label: 'Setpoint', color: PIT_COLOR, dash: true, step: true, alpha: .55, noLabel: true, pts: readings.map(r => [r.at, r.set || null]) },
+    { key: 'pit', label: 'Pit', color: PIT_COLOR, pts: readings.map((r, i) => [r.at, waking(readings, i) ? null : r.pit]) },
+    { key: 'set', label: 'Setpoint', color: PIT_COLOR, dash: true, step: true, alpha: .55, noLabel: true, pts: readings.map((r, i) => [r.at, r.power && !waking(readings, i) && r.set || null]) },
   ].concat(v.lines.map(r => ({ key: r.pid, label: capFirst(r.name), color: r.color, pts: r.pts })));
   const lastAt = readings.length ? readings[readings.length - 1].at : v.cook.startedAt;
   return { t0: v.cook.startedAt, t1: Math.max(lastAt, Math.min(v.now, v.cook.endedAt || v.now)), series, marks: v.marks, hidden: S.hidden };
